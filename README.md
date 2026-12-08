@@ -1,5 +1,8 @@
 # mailcheck
 
+[![CI](https://github.com/rfc1180/mailcheck/actions/workflows/ci.yml/badge.svg)](https://github.com/rfc1180/mailcheck/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Zero-dependency Python CLI to audit email deliverability DNS records (**MX**, **SPF**, **DMARC**, **DKIM**, and **PTR/FCrDNS**) using a built-in pure-Python RFC 1035 DNS-over-UDP/TCP client. No `dig`, no `dnspython`, no external packages required.
 
 ```text
@@ -33,6 +36,10 @@ Summary: 4 passed, 1 warning(s), 0 failed
 Requires Python 3.10+.
 
 ```bash
+# Try instantly without installing (requires uv)
+uvx --from git+https://github.com/rfc1180/mailcheck.git mailcheck --help
+
+# Or install permanently
 pip install git+https://github.com/rfc1180/mailcheck.git
 ```
 
@@ -103,6 +110,11 @@ mailcheck example.com --strict --min-score 85
 | `0` | Audit passed (no `FAIL` checks, and meets `--strict` / `--min-score` if set). |
 | `1` | Audit failed (one or more `FAIL` checks, `WARN` under `--strict`, or score below `--min-score`). |
 | `2` | Invalid arguments or usage error. |
+
+## Related
+
+- [certwatch](https://github.com/rfc1180/certwatch) — bulk TLS/SSL certificate & expiry monitor
+- [httpprobe](https://github.com/rfc1180/httpprobe) — concurrent HTTP/API latency profiler & CI SLA gate
 
 ## License
 
