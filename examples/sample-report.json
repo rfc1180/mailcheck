@@ -1,0 +1,156 @@
+{
+  "domain": "example.com",
+  "score": 100,
+  "grade": "A",
+  "checks": [
+    {
+      "name": "MX",
+      "status": "PASS",
+      "summary": "2 MX record(s), all resolved",
+      "score": 25,
+      "max_score": 25,
+      "details": [
+        "10   mx1.example.com -> 192.0.2.10",
+        "20   mx2.example.com -> 192.0.2.20"
+      ],
+      "hints": [],
+      "data": {
+        "records": [
+          {
+            "priority": 10,
+            "host": "mx1.example.com",
+            "ips": ["192.0.2.10"]
+          },
+          {
+            "priority": 20,
+            "host": "mx2.example.com",
+            "ips": ["192.0.2.20"]
+          }
+        ],
+        "unresolved": []
+      }
+    },
+    {
+      "name": "SPF",
+      "status": "PASS",
+      "summary": "Valid SPF (-all, 2/10 DNS lookups)",
+      "score": 25,
+      "max_score": 25,
+      "details": [
+        "Record: v=spf1 include:_spf.example.com mx -all",
+        "DNS lookups: 2/10",
+        "Lookup chain: include:_spf.example.com (+1), mx (+1)"
+      ],
+      "hints": [],
+      "data": {
+        "record": "v=spf1 include:_spf.example.com mx -all",
+        "lookups": 2,
+        "max_lookups": 10,
+        "all_qualifier": "-",
+        "has_loop": false,
+        "warnings": []
+      }
+    },
+    {
+      "name": "DMARC",
+      "status": "PASS",
+      "summary": "p=reject, sp=reject, rua configured",
+      "score": 25,
+      "max_score": 25,
+      "details": [
+        "Record: v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:dmarc@example.com",
+        "Policy: p=reject, sp=reject, pct=100, adkim=s, aspf=s",
+        "Aggregate reports (rua): mailto:dmarc@example.com"
+      ],
+      "hints": [],
+      "data": {
+        "record": "v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:dmarc@example.com",
+        "policy": "reject",
+        "subdomain_policy": "reject",
+        "pct": 100,
+        "adkim": "s",
+        "aspf": "s",
+        "rua": "mailto:dmarc@example.com",
+        "ruf": null
+      }
+    },
+    {
+      "name": "DKIM",
+      "status": "PASS",
+      "summary": "1 active key(s) found (google)",
+      "score": 25,
+      "max_score": 25,
+      "details": [
+        "google._domainkey.example.com: RSA 2048-bit"
+      ],
+      "hints": [],
+      "data": {
+        "probed": ["google"],
+        "found": [
+          {
+            "selector": "google",
+            "fqdn": "google._domainkey.example.com",
+            "key_type": "rsa",
+            "bits": 2048,
+            "revoked": false,
+            "testing": false,
+            "version": "DKIM1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "PTR",
+      "status": "PASS",
+      "summary": "PTR mx1.example.com with valid FCrDNS",
+      "score": 20,
+      "max_score": 20,
+      "details": [
+        "IP: 192.0.2.10 (10.2.0.192.in-addr.arpa)",
+        "PTR mx1.example.com -> A 192.0.2.10 (FCrDNS OK)"
+      ],
+      "hints": [],
+      "data": {
+        "ip": "192.0.2.10",
+        "reverse": "10.2.0.192.in-addr.arpa",
+        "ptrs": ["mx1.example.com"],
+        "fcrdns": true
+      }
+    },
+    {
+      "name": "MTA-STS",
+      "status": "PASS",
+      "summary": "MTA-STS configured (id=20250101T000000)",
+      "score": 0,
+      "max_score": 0,
+      "details": [
+        "Record: v=STSv1; id=20250101T000000"
+      ],
+      "hints": [],
+      "data": {
+        "host": "_mta-sts.example.com",
+        "configured": true,
+        "record": "v=STSv1; id=20250101T000000",
+        "id": "20250101T000000"
+      }
+    },
+    {
+      "name": "TLS-RPT",
+      "status": "PASS",
+      "summary": "TLS-RPT configured (1 rua target(s))",
+      "score": 0,
+      "max_score": 0,
+      "details": [
+        "Record: v=TLSRPTv1; rua=mailto:tlsrpt@example.com",
+        "Reporting URI(s): mailto:tlsrpt@example.com"
+      ],
+      "hints": [],
+      "data": {
+        "host": "_smtp._tls.example.com",
+        "configured": true,
+        "record": "v=TLSRPTv1; rua=mailto:tlsrpt@example.com",
+        "rua": ["mailto:tlsrpt@example.com"]
+      }
+    }
+  ]
+}

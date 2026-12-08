@@ -1,0 +1,41 @@
+name: Email Deliverability Audit
+
+on:
+  schedule:
+    # Run every Monday at 09:00 UTC
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+jobs:
+  mailcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install mailcheck
+        run: pip install git+https://github.com/rfc1180/mailcheck.git
+
+      - name: Audit primary sending domain
+        env:
+          NO_COLOR: "1"
+        run: |
+          mailcheck example.com \
+            --selector google \
+            --min-score 85 \
+            --strict
+
+      - name: Save JSON audit report
+        if: always()
+        run: |
+          mailcheck example.com --selector google --json > mailcheck-report.json || true
+          mailcheck example.com --selector google --quiet || true
+
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mailcheck-report
+          path: mailcheck-report.json
