@@ -8,9 +8,11 @@ import unittest
 from mailcheck.checks import (
     check_dkim,
     check_dmarc,
+    check_mta_sts,
     check_mx,
     check_ptr,
     check_spf,
+    check_tls_rpt,
     count_spf_lookups,
     estimate_dkim_key_bits,
     normalize_domain,
@@ -188,6 +190,66 @@ class TestDKIMCheck(unittest.TestCase):
         empty = MockResolver({})
         self.assertEqual(check_dkim("example.com", empty, selectors=["custom"]).status, "FAIL")
         self.assertEqual(check_dkim("example.com", empty).status, "WARN")
+
+
+class TestMTASTSCheck(unittest.TestCase):
+    def test_valid_mta_sts_passes(self) -> None:
+        res = check_mta_sts("example.com", MockResolver({
+            ("_mta-sts.example.com", "TXT"): [rr("_mta-sts.example.com", "TXT", "v=STSv1; id=20250101T000000")],
+        }))
+        self.assertEqual((res.status, res.score, res.max_score), ("PASS", 0, 0))
+        self.assertTrue(res.data["configured"])
+        self.assertEqual(res.data["id"], "20250101T000000")
+
+    def test_missing_mta_sts_is_info(self) -> None:
+        res = check_mta_sts("example.com", MockResolver({}))
+        self.assertEqual((res.status, res.score, res.max_score), ("INFO", 0, 0))
+        self.assertFalse(res.data["configured"])
+
+    def test_invalid_or_duplicate_mta_sts_warns(self) -> None:
+        res_bad = check_mta_sts("example.com", MockResolver({
+            ("_mta-sts.example.com", "TXT"): [rr("_mta-sts.example.com", "TXT", "v=STSv1; id=bad-id!")],
+        }))
+        self.assertEqual(res_bad.status, "WARN")
+
+        res_dup = check_mta_sts("example.com", MockResolver({
+            ("_mta-sts.example.com", "TXT"): [
+                rr("_mta-sts.example.com", "TXT", "v=STSv1; id=20250101"),
+                rr("_mta-sts.example.com", "TXT", "v=STSv1; id=20250102"),
+            ],
+        }))
+        self.assertEqual(res_dup.status, "WARN")
+        self.assertTrue(res_dup.data["duplicate"])
+
+
+class TestTLSRPTCheck(unittest.TestCase):
+    def test_valid_tls_rpt_passes(self) -> None:
+        rec = "v=TLSRPTv1; rua=mailto:tlsrpt@example.com,https://rpt.example.com/v1"
+        res = check_tls_rpt("example.com", MockResolver({
+            ("_smtp._tls.example.com", "TXT"): [rr("_smtp._tls.example.com", "TXT", rec)],
+        }))
+        self.assertEqual((res.status, res.score, res.max_score), ("PASS", 0, 0))
+        self.assertEqual(res.data["rua"], ["mailto:tlsrpt@example.com", "https://rpt.example.com/v1"])
+
+    def test_missing_tls_rpt_is_info(self) -> None:
+        res = check_tls_rpt("example.com", MockResolver({}))
+        self.assertEqual((res.status, res.score, res.max_score), ("INFO", 0, 0))
+        self.assertFalse(res.data["configured"])
+
+    def test_missing_rua_or_duplicate_tls_rpt_warns(self) -> None:
+        res_bad = check_tls_rpt("example.com", MockResolver({
+            ("_smtp._tls.example.com", "TXT"): [rr("_smtp._tls.example.com", "TXT", "v=TLSRPTv1; rua=ftp://invalid")],
+        }))
+        self.assertEqual(res_bad.status, "WARN")
+
+        res_dup = check_tls_rpt("example.com", MockResolver({
+            ("_smtp._tls.example.com", "TXT"): [
+                rr("_smtp._tls.example.com", "TXT", "v=TLSRPTv1; rua=mailto:a@example.com"),
+                rr("_smtp._tls.example.com", "TXT", "v=TLSRPTv1; rua=mailto:b@example.com"),
+            ],
+        }))
+        self.assertEqual(res_dup.status, "WARN")
+        self.assertTrue(res_dup.data["duplicate"])
 
 
 class TestPTRAndAudit(unittest.TestCase):

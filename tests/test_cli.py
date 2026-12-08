@@ -5,9 +5,11 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import unittest
+from unittest import mock
 
-from mailcheck.cli import handle_request, main, serve_stdio
+from mailcheck.cli import handle_request, main, serve_stdio, should_use_color
 from tests.test_checks import MockResolver, healthy_resolver
 
 
@@ -46,6 +48,51 @@ class TestCLI(unittest.TestCase):
         code2, _, stderr2 = self._run(["notadomain"], healthy_resolver())
         self.assertEqual(code2, 2)
         self.assertIn("Invalid domain", stderr2)
+
+    def test_quiet_output_pass_warn_and_fail(self) -> None:
+        code, stdout, stderr = self._run(["example.com", "--quiet"], healthy_resolver())
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(stdout.strip(), "example.com 100/100 A PASS")
+
+        warn_resolver = healthy_resolver(dmarc="v=DMARC1; p=none; rua=mailto:dmarc@example.com")
+        code_w, out_w, _ = self._run(["example.com", "-q"], warn_resolver)
+        self.assertEqual(code_w, 0)
+        self.assertEqual(out_w.strip(), "example.com 90/100 A WARN")
+
+        code_s, out_s, _ = self._run(["example.com", "--quiet", "--strict"], warn_resolver)
+        self.assertEqual(code_s, 1)
+        self.assertEqual(out_s.strip(), "example.com 90/100 A FAIL")
+
+        code_m, out_m, _ = self._run(["example.com", "--quiet", "--min-score", "95"], warn_resolver)
+        self.assertEqual(code_m, 1)
+        self.assertEqual(out_m.strip(), "example.com 90/100 A FAIL")
+
+    def test_no_color_env_and_tty_handling(self) -> None:
+        class FakeTTY(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        tty = FakeTTY()
+        non_tty = io.StringIO()
+        self.assertTrue(should_use_color(no_color=False, stream=tty, env={}))
+        self.assertTrue(should_use_color(no_color=False, stream=tty, env={"NO_COLOR": ""}))
+        self.assertFalse(should_use_color(no_color=False, stream=tty, env={"NO_COLOR": "1"}))
+        self.assertFalse(should_use_color(no_color=True, stream=tty, env={}))
+        self.assertFalse(should_use_color(no_color=False, stream=non_tty, env={}))
+
+        out_tty = FakeTTY()
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}, clear=False):
+            with contextlib.redirect_stdout(out_tty):
+                code = main(["example.com"], resolver=healthy_resolver())
+        self.assertEqual(code, 0)
+        self.assertNotIn("\033[", out_tty.getvalue())
+
+        out_colored = FakeTTY()
+        with mock.patch.dict(os.environ, {"NO_COLOR": ""}, clear=False):
+            with contextlib.redirect_stdout(out_colored):
+                code2 = main(["example.com"], resolver=healthy_resolver())
+        self.assertEqual(code2, 0)
+        self.assertIn("\033[", out_colored.getvalue())
 
 
 class TestMCPServer(unittest.TestCase):
