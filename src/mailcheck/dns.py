@@ -10,47 +10,26 @@ import socket
 import struct
 from typing import Iterable
 
-TYPE_A = 1
-TYPE_NS = 2
-TYPE_CNAME = 5
-TYPE_PTR = 12
-TYPE_MX = 15
-TYPE_TXT = 16
-TYPE_AAAA = 28
-TYPE_OPT = 41
-
+TYPE_A, TYPE_NS, TYPE_CNAME, TYPE_PTR, TYPE_MX, TYPE_TXT, TYPE_AAAA, TYPE_OPT = (
+    1, 2, 5, 12, 15, 16, 28, 41
+)
 CLASS_IN = 1
-
-RCODE_NOERROR = 0
-RCODE_FORMERR = 1
-RCODE_SERVFAIL = 2
-RCODE_NXDOMAIN = 3
-RCODE_NOTIMP = 4
-RCODE_REFUSED = 5
+RCODE_NOERROR, RCODE_NXDOMAIN = 0, 3
 
 NAME_TO_TYPE: dict[str, int] = {
-    "A": TYPE_A,
-    "NS": TYPE_NS,
-    "CNAME": TYPE_CNAME,
-    "PTR": TYPE_PTR,
-    "MX": TYPE_MX,
-    "TXT": TYPE_TXT,
-    "AAAA": TYPE_AAAA,
+    "A": TYPE_A, "NS": TYPE_NS, "CNAME": TYPE_CNAME,
+    "PTR": TYPE_PTR, "MX": TYPE_MX, "TXT": TYPE_TXT, "AAAA": TYPE_AAAA,
 }
-
 TYPE_TO_NAME: dict[int, str] = {v: k for k, v in NAME_TO_TYPE.items()}
-
 DEFAULT_NAMESERVERS = ("1.1.1.1", "8.8.8.8")
 
 
 class DNSError(Exception):
-    """Raised when a DNS query fails due to network or protocol errors."""
+    """Raised on DNS network or protocol errors."""
 
 
 @dataclass(frozen=True)
 class DNSRecord:
-    """Represents a single parsed DNS resource record."""
-
     name: str
     rtype: str
     ttl: int
@@ -60,8 +39,6 @@ class DNSRecord:
 
 @dataclass(frozen=True)
 class DNSResponse:
-    """Represents a parsed DNS response message."""
-
     txid: int
     rcode: int
     truncated: bool
@@ -73,90 +50,67 @@ def encode_name(name: str) -> bytes:
     cleaned = name.strip().rstrip(".")
     if not cleaned:
         return b"\x00"
-
-    parts = cleaned.split(".")
-    encoded = bytearray()
-    for label in parts:
+    out = bytearray()
+    for label in cleaned.split("."):
         try:
             raw = label.encode("idna")
         except UnicodeError as exc:
             raise DNSError(f"Invalid DNS label in {name!r}: {exc}") from exc
         if not raw or len(raw) > 63:
             raise DNSError(f"Invalid DNS label length in {name!r}")
-        encoded.append(len(raw))
-        encoded.extend(raw)
-    encoded.append(0)
-    if len(encoded) > 255:
+        out.append(len(raw))
+        out.extend(raw)
+    out.append(0)
+    if len(out) > 255:
         raise DNSError(f"DNS name exceeds 255 octets: {name!r}")
-    return bytes(encoded)
+    return bytes(out)
 
 
 def decode_name(data: bytes, offset: int) -> tuple[str, int]:
-    """Decode an RFC 1035 domain name, supporting message compression pointers."""
+    """Decode an RFC 1035 domain name with compression-pointer support."""
     labels: list[str] = []
-    jumped = False
-    next_offset = offset
-    visited: set[int] = set()
-    length = len(data)
-
+    jumped, next_off, visited, total = False, offset, set(), len(data)
     while True:
-        if offset >= length:
+        if offset >= total:
             raise DNSError("Truncated DNS name")
         if offset in visited:
             raise DNSError("Compression pointer loop in DNS response")
         visited.add(offset)
-
         octet = data[offset]
         if octet == 0:
             if not jumped:
-                next_offset = offset + 1
+                next_off = offset + 1
             break
-
         if (octet & 0xC0) == 0xC0:
-            if offset + 1 >= length:
+            if offset + 1 >= total:
                 raise DNSError("Truncated DNS compression pointer")
-            pointer = ((octet & 0x3F) << 8) | data[offset + 1]
             if not jumped:
-                next_offset = offset + 2
-                jumped = True
-            offset = pointer
+                next_off, jumped = offset + 2, True
+            offset = ((octet & 0x3F) << 8) | data[offset + 1]
             continue
-
         if octet & 0xC0:
             raise DNSError(f"Unsupported DNS label type: 0x{octet:02x}")
-
         end = offset + 1 + octet
-        if end > length:
+        if end > total:
             raise DNSError("Truncated DNS label")
         labels.append(data[offset + 1 : end].decode("ascii", errors="replace"))
         offset = end
-
-    return ".".join(labels), next_offset
+    return ".".join(labels), next_off
 
 
 def build_query(
-    name: str,
-    qtype: int,
-    *,
-    txid: int | None = None,
-    edns: bool = True,
+    name: str, qtype: int, *, txid: int | None = None, edns: bool = True
 ) -> tuple[int, bytes]:
     """Build an RFC 1035 DNS query packet (optionally with EDNS0 4096-byte UDP)."""
     qid = random.randint(0, 0xFFFF) if txid is None else (txid & 0xFFFF)
-    flags = 0x0100  # Standard query, Recursion Desired (RD=1)
-    arcount = 1 if edns else 0
-    header = struct.pack("!HHHHHH", qid, flags, 1, 0, 0, arcount)
+    header = struct.pack("!HHHHHH", qid, 0x0100, 1, 0, 0, 1 if edns else 0)
     question = encode_name(name) + struct.pack("!HH", qtype, CLASS_IN)
-    if edns:
-        # EDNS0 OPT pseudo-RR: root name, TYPE=41, UDP payload=4096, TTL=0, RDLEN=0
-        opt = b"\x00" + struct.pack("!HHIH", TYPE_OPT, 4096, 0, 0)
-        return qid, header + question + opt
-    return qid, header + question
+    opt = b"\x00" + struct.pack("!HHIH", TYPE_OPT, 4096, 0, 0) if edns else b""
+    return qid, header + question + opt
 
 
-def _parse_txt_rdata(data: bytes, offset: int, rdlength: int) -> str:
-    """Parse one or more length-prefixed character strings in a TXT RDATA."""
-    end = offset + rdlength
+def _parse_txt(data: bytes, offset: int, rdlen: int) -> str:
+    end = offset + rdlen
     if end > len(data):
         raise DNSError("Truncated TXT RDATA")
     chunks: list[str] = []
@@ -175,17 +129,11 @@ def parse_response(data: bytes, *, expected_txid: int | None = None) -> DNSRespo
     """Parse an RFC 1035 DNS response packet."""
     if len(data) < 12:
         raise DNSError("DNS response shorter than 12-byte header")
-
-    txid, flags, qdcount, ancount, _nscount, _arcount = struct.unpack(
-        "!HHHHHH", data[:12]
-    )
+    txid, flags, qdcount, ancount, _, _ = struct.unpack("!HHHHHH", data[:12])
     if expected_txid is not None and txid != expected_txid:
         raise DNSError(f"Transaction ID mismatch: expected {expected_txid}, got {txid}")
 
-    rcode = flags & 0x000F
-    truncated = bool(flags & 0x0200)
     offset = 12
-
     for _ in range(qdcount):
         _, offset = decode_name(data, offset)
         if offset + 4 > len(data):
@@ -197,45 +145,29 @@ def parse_response(data: bytes, *, expected_txid: int | None = None) -> DNSRespo
         rr_name, offset = decode_name(data, offset)
         if offset + 10 > len(data):
             raise DNSError("Truncated DNS resource record header")
-        rtype, _rclass, ttl, rdlength = struct.unpack("!HHIH", data[offset : offset + 10])
-        offset += 10
-        if offset + rdlength > len(data):
+        rtype, _, ttl, rdlen = struct.unpack("!HHIH", data[offset : offset + 10])
+        rdata_start = offset + 10
+        offset = rdata_start + rdlen
+        if offset > len(data):
             raise DNSError("Truncated DNS resource record RDATA")
 
-        rdata_start = offset
-        offset += rdlength
-        type_name = TYPE_TO_NAME.get(rtype, str(rtype))
-
-        if rtype == TYPE_A and rdlength == 4:
-            value = socket.inet_ntop(socket.AF_INET, data[rdata_start : rdata_start + 4])
-            answers.append(DNSRecord(name=rr_name, rtype="A", ttl=ttl, value=value))
-        elif rtype == TYPE_AAAA and rdlength == 16:
-            value = socket.inet_ntop(
-                socket.AF_INET6, data[rdata_start : rdata_start + 16]
-            )
-            answers.append(DNSRecord(name=rr_name, rtype="AAAA", ttl=ttl, value=value))
-        elif rtype == TYPE_MX and rdlength >= 3:
-            priority = struct.unpack("!H", data[rdata_start : rdata_start + 2])[0]
+        if rtype == TYPE_A and rdlen == 4:
+            val = socket.inet_ntop(socket.AF_INET, data[rdata_start:offset])
+            answers.append(DNSRecord(rr_name, "A", ttl, val))
+        elif rtype == TYPE_AAAA and rdlen == 16:
+            val = socket.inet_ntop(socket.AF_INET6, data[rdata_start:offset])
+            answers.append(DNSRecord(rr_name, "AAAA", ttl, val))
+        elif rtype == TYPE_MX and rdlen >= 3:
+            prio = struct.unpack("!H", data[rdata_start : rdata_start + 2])[0]
             exchange, _ = decode_name(data, rdata_start + 2)
-            answers.append(
-                DNSRecord(
-                    name=rr_name,
-                    rtype="MX",
-                    ttl=ttl,
-                    value=exchange or ".",
-                    priority=priority,
-                )
-            )
+            answers.append(DNSRecord(rr_name, "MX", ttl, exchange or ".", prio))
         elif rtype == TYPE_TXT:
-            text = _parse_txt_rdata(data, rdata_start, rdlength)
-            answers.append(DNSRecord(name=rr_name, rtype="TXT", ttl=ttl, value=text))
+            answers.append(DNSRecord(rr_name, "TXT", ttl, _parse_txt(data, rdata_start, rdlen)))
         elif rtype in (TYPE_CNAME, TYPE_PTR, TYPE_NS):
             target, _ = decode_name(data, rdata_start)
-            answers.append(
-                DNSRecord(name=rr_name, rtype=type_name, ttl=ttl, value=target)
-            )
+            answers.append(DNSRecord(rr_name, TYPE_TO_NAME[rtype], ttl, target))
 
-    return DNSResponse(txid=txid, rcode=rcode, truncated=truncated, answers=answers)
+    return DNSResponse(txid, flags & 0x0F, bool(flags & 0x0200), answers)
 
 
 def get_system_nameservers(resolv_conf: str = "/etc/resolv.conf") -> list[str]:
@@ -245,18 +177,15 @@ def get_system_nameservers(resolv_conf: str = "/etc/resolv.conf") -> list[str]:
         try:
             with open(resolv_conf, encoding="utf-8", errors="ignore") as fh:
                 for line in fh:
-                    stripped = line.strip()
-                    if not stripped or stripped.startswith(("#", ";")):
-                        continue
-                    parts = stripped.split()
+                    parts = line.strip().split()
                     if len(parts) >= 2 and parts[0].lower() == "nameserver":
-                        candidate = parts[1].split("%", 1)[0]
+                        ip = parts[1].split("%", 1)[0]
                         try:
-                            ipaddress.ip_address(candidate)
+                            ipaddress.ip_address(ip)
                         except ValueError:
                             continue
-                        if candidate not in servers:
-                            servers.append(candidate)
+                        if ip not in servers:
+                            servers.append(ip)
         except OSError:
             pass
     return servers or list(DEFAULT_NAMESERVERS)
@@ -265,14 +194,12 @@ def get_system_nameservers(resolv_conf: str = "/etc/resolv.conf") -> list[str]:
 def reverse_ip_name(ip: str) -> str:
     """Return the reverse-DNS PTR domain for an IPv4 or IPv6 address."""
     try:
-        addr = ipaddress.ip_address(ip.strip())
+        return ipaddress.ip_address(ip.strip()).reverse_pointer
     except ValueError as exc:
         raise DNSError(f"Invalid IP address: {ip!r}") from exc
-    return addr.reverse_pointer
 
 
 def _recv_exact(sock: socket.socket, size: int) -> bytes:
-    """Read exactly `size` bytes from a TCP socket."""
     buf = bytearray()
     while len(buf) < size:
         chunk = sock.recv(size - len(buf))
@@ -286,68 +213,49 @@ class Resolver:
     """Pure-Python DNS stub resolver using UDP with automatic TCP fallback."""
 
     def __init__(
-        self,
-        nameservers: Iterable[str] | None = None,
-        timeout: float = 3.0,
-        port: int = 53,
+        self, nameservers: Iterable[str] | None = None, timeout: float = 3.0, port: int = 53
     ) -> None:
-        self.nameservers = (
-            list(nameservers) if nameservers is not None else get_system_nameservers()
-        )
-        if not self.nameservers:
-            self.nameservers = list(DEFAULT_NAMESERVERS)
+        self.nameservers = (list(nameservers) if nameservers is not None else get_system_nameservers()) or list(DEFAULT_NAMESERVERS)
         self.timeout = timeout
         self.port = port
 
     def _query_udp(self, server: str, packet: bytes) -> bytes:
-        family = socket.AF_INET6 if ":" in server else socket.AF_INET
-        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+        fam = socket.AF_INET6 if ":" in server else socket.AF_INET
+        with socket.socket(fam, socket.SOCK_DGRAM) as sock:
             sock.settimeout(self.timeout)
             sock.sendto(packet, (server, self.port))
-            data, _ = sock.recvfrom(65535)
-            return data
+            return sock.recvfrom(65535)[0]
 
     def _query_tcp(self, server: str, packet: bytes) -> bytes:
-        family = socket.AF_INET6 if ":" in server else socket.AF_INET
-        framed = struct.pack("!H", len(packet)) + packet
-        with socket.socket(family, socket.SOCK_STREAM) as sock:
+        fam = socket.AF_INET6 if ":" in server else socket.AF_INET
+        with socket.socket(fam, socket.SOCK_STREAM) as sock:
             sock.settimeout(self.timeout)
             sock.connect((server, self.port))
-            sock.sendall(framed)
-            length_bytes = _recv_exact(sock, 2)
-            resp_len = struct.unpack("!H", length_bytes)[0]
+            sock.sendall(struct.pack("!H", len(packet)) + packet)
+            resp_len = struct.unpack("!H", _recv_exact(sock, 2))[0]
             return _recv_exact(sock, resp_len)
 
     def _send(self, name: str, qtype: int) -> DNSResponse:
         txid, packet = build_query(name, qtype)
         last_error: Exception | None = None
-
         for server in self.nameservers:
             try:
-                raw = self._query_udp(server, packet)
-                resp = parse_response(raw, expected_txid=txid)
+                resp = parse_response(self._query_udp(server, packet), expected_txid=txid)
                 if resp.truncated:
-                    raw_tcp = self._query_tcp(server, packet)
-                    resp = parse_response(raw_tcp, expected_txid=txid)
+                    resp = parse_response(self._query_tcp(server, packet), expected_txid=txid)
                 if resp.rcode in (RCODE_NOERROR, RCODE_NXDOMAIN):
                     return resp
-                last_error = DNSError(
-                    f"Nameserver {server} returned DNS RCODE {resp.rcode}"
-                )
+                last_error = DNSError(f"Nameserver {server} returned DNS RCODE {resp.rcode}")
             except (OSError, DNSError) as exc:
                 last_error = exc
-
-        raise DNSError(
-            f"DNS query failed for {name} ({TYPE_TO_NAME.get(qtype, qtype)}): {last_error}"
-        )
+        raise DNSError(f"DNS query failed for {name} ({TYPE_TO_NAME.get(qtype, qtype)}): {last_error}")
 
     def query(self, name: str, rtype: str) -> list[DNSRecord]:
         """Query DNS records of `rtype` for `name`."""
         upper = rtype.upper()
         if upper not in NAME_TO_TYPE:
             raise DNSError(f"Unsupported record type: {rtype!r}")
-        qtype = NAME_TO_TYPE[upper]
-        resp = self._send(name, qtype)
+        resp = self._send(name, NAME_TO_TYPE[upper])
         if resp.rcode == RCODE_NXDOMAIN:
             return []
         return [rec for rec in resp.answers if rec.rtype == upper]

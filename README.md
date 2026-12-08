@@ -4,7 +4,7 @@ Zero-dependency Python CLI to audit email deliverability DNS records (**MX**, **
 
 ```text
 $ mailcheck example.com --selector google --ip 192.0.2.10
-mailcheck 0.1.0  example.com
+mailcheck 0.2.0  example.com
 Deliverability Score: 92/100 (A)  [##################--]
 
 [PASS] MX     2 MX record(s), all resolved (25/25)

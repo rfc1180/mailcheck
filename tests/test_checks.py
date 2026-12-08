@@ -29,26 +29,38 @@ class MockResolver:
         return list(self._records.get((name.lower().rstrip("."), rtype.upper()), []))
 
 
-def _der_len(length: int) -> bytes:
-    if length < 0x80:
-        return bytes([length])
-    encoded = length.to_bytes((length.bit_length() + 7) // 8, "big")
-    return bytes([0x80 | len(encoded)]) + encoded
+def rr(name: str, rtype: str, value: str, priority: int | None = None) -> DNSRecord:
+    return DNSRecord(name, rtype, 300, value, priority=priority)
 
 
 def _der_tlv(tag: int, value: bytes) -> bytes:
-    return bytes([tag]) + _der_len(len(value)) + value
+    n = len(value)
+    if n < 0x80:
+        length = bytes([n])
+    else:
+        enc = n.to_bytes((n.bit_length() + 7) // 8, "big")
+        length = bytes([0x80 | len(enc)]) + enc
+    return bytes([tag]) + length + value
 
 
-def _make_fake_rsa_spki_b64(bits: int) -> str:
+def make_fake_rsa_spki_b64(bits: int) -> str:
     """Build a structurally valid ASN.1 DER SubjectPublicKeyInfo for an RSA key of `bits`."""
-    modulus_bytes = b"\x00" + b"\x80" + b"\xab" * ((bits // 8) - 1)
-    exponent_bytes = b"\x01\x00\x01"
-    rsa_pub = _der_tlv(0x30, _der_tlv(0x02, modulus_bytes) + _der_tlv(0x02, exponent_bytes))
+    modulus = b"\x00\x80" + b"\xab" * ((bits // 8) - 1)
+    rsa_pub = _der_tlv(0x30, _der_tlv(0x02, modulus) + _der_tlv(0x02, b"\x01\x00\x01"))
     alg_id = _der_tlv(0x30, b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00")
-    bit_string = _der_tlv(0x03, b"\x00" + rsa_pub)
-    spki = _der_tlv(0x30, alg_id + bit_string)
+    spki = _der_tlv(0x30, alg_id + _der_tlv(0x03, b"\x00" + rsa_pub))
     return base64.b64encode(spki).decode("ascii")
+
+
+def healthy_resolver(dmarc: str = "v=DMARC1; p=reject; rua=mailto:dmarc@example.com") -> MockResolver:
+    return MockResolver({
+        ("example.com", "MX"): [rr("example.com", "MX", "mail.example.com", 10)],
+        ("mail.example.com", "A"): [rr("mail.example.com", "A", "192.0.2.10")],
+        ("example.com", "TXT"): [rr("example.com", "TXT", "v=spf1 mx -all")],
+        ("_dmarc.example.com", "TXT"): [rr("_dmarc.example.com", "TXT", dmarc)],
+        ("default._domainkey.example.com", "TXT"): [rr("default._domainkey.example.com", "TXT", f"v=DKIM1; k=rsa; p={make_fake_rsa_spki_b64(2048)}")],
+        ("10.2.0.192.in-addr.arpa", "PTR"): [rr("10.2.0.192.in-addr.arpa", "PTR", "mail.example.com")],
+    })
 
 
 class TestNormalizeDomain(unittest.TestCase):
@@ -56,278 +68,121 @@ class TestNormalizeDomain(unittest.TestCase):
         self.assertEqual(normalize_domain("Example.COM."), "example.com")
         self.assertEqual(normalize_domain("https://Example.com/path"), "example.com")
         self.assertEqual(normalize_domain("user@mail.example.com"), "mail.example.com")
-        with self.assertRaises(ValueError):
-            normalize_domain("localhost")
-        with self.assertRaises(ValueError):
-            normalize_domain("   ")
+        for bad in ("localhost", "   "):
+            with self.assertRaises(ValueError):
+                normalize_domain(bad)
 
 
 class TestMXCheck(unittest.TestCase):
     def test_healthy_sorted_mx(self) -> None:
-        resolver = MockResolver(
-            {
-                ("example.com", "MX"): [
-                    DNSRecord("example.com", "MX", 300, "mx2.example.com", priority=20),
-                    DNSRecord("example.com", "MX", 300, "mx1.example.com", priority=10),
-                ],
-                ("mx1.example.com", "A"): [DNSRecord("mx1.example.com", "A", 300, "192.0.2.1")],
-                ("mx2.example.com", "AAAA"): [DNSRecord("mx2.example.com", "AAAA", 300, "2001:db8::2")],
-            }
-        )
-        res = check_mx("example.com", resolver)
-        self.assertEqual(res.status, "PASS")
-        self.assertEqual(res.score, 25)
-        self.assertEqual(res.data["records"][0]["host"], "mx1.example.com")
-        self.assertEqual(res.data["records"][1]["host"], "mx2.example.com")
+        res = check_mx("example.com", MockResolver({
+            ("example.com", "MX"): [rr("example.com", "MX", "mx2.example.com", 20), rr("example.com", "MX", "mx1.example.com", 10)],
+            ("mx1.example.com", "A"): [rr("mx1.example.com", "A", "192.0.2.1")],
+            ("mx2.example.com", "AAAA"): [rr("mx2.example.com", "AAAA", "2001:db8::2")],
+        }))
+        self.assertEqual((res.status, res.score), ("PASS", 25))
+        self.assertEqual([r["host"] for r in res.data["records"]], ["mx1.example.com", "mx2.example.com"])
 
     def test_null_mx(self) -> None:
-        resolver = MockResolver(
-            {("example.com", "MX"): [DNSRecord("example.com", "MX", 300, ".", priority=0)]}
-        )
-        res = check_mx("example.com", resolver)
+        res = check_mx("example.com", MockResolver({("example.com", "MX"): [rr("example.com", "MX", ".", 0)]}))
         self.assertEqual(res.status, "WARN")
         self.assertTrue(res.data["null_mx"])
 
     def test_missing_mx_with_and_without_a_fallback(self) -> None:
-        resolver_a = MockResolver(
-            {("example.com", "A"): [DNSRecord("example.com", "A", 300, "192.0.2.5")]}
-        )
-        res_a = check_mx("example.com", resolver_a)
+        res_a = check_mx("example.com", MockResolver({("example.com", "A"): [rr("example.com", "A", "192.0.2.5")]}))
         self.assertEqual(res_a.status, "WARN")
-
         res_empty = check_mx("example.com", MockResolver({}))
-        self.assertEqual(res_empty.status, "FAIL")
-        self.assertEqual(res_empty.score, 0)
+        self.assertEqual((res_empty.status, res_empty.score), ("FAIL", 0))
 
     def test_unresolved_mx_host(self) -> None:
-        resolver = MockResolver(
-            {
-                ("example.com", "MX"): [
-                    DNSRecord("example.com", "MX", 300, "mx1.example.com", priority=10),
-                    DNSRecord("example.com", "MX", 300, "dead.example.com", priority=20),
-                ],
-                ("mx1.example.com", "A"): [DNSRecord("mx1.example.com", "A", 300, "192.0.2.1")],
-            }
-        )
-        res = check_mx("example.com", resolver)
+        res = check_mx("example.com", MockResolver({
+            ("example.com", "MX"): [rr("example.com", "MX", "mx1.example.com", 10), rr("example.com", "MX", "dead.example.com", 20)],
+            ("mx1.example.com", "A"): [rr("mx1.example.com", "A", "192.0.2.1")],
+        }))
         self.assertEqual(res.status, "WARN")
         self.assertEqual(res.data["unresolved"], ["dead.example.com"])
 
 
 class TestSPFCheck(unittest.TestCase):
     def test_valid_spf_with_nested_includes(self) -> None:
-        resolver = MockResolver(
-            {
-                ("example.com", "TXT"): [
-                    DNSRecord(
-                        "example.com",
-                        "TXT",
-                        300,
-                        "v=spf1 include:_spf.example.com ip4:192.0.2.0/24 -all",
-                    )
-                ],
-                ("_spf.example.com", "TXT"): [
-                    DNSRecord("_spf.example.com", "TXT", 300, "v=spf1 a mx ip6:2001:db8::/32 ~all")
-                ],
-            }
-        )
-        res = check_spf("example.com", resolver)
-        self.assertEqual(res.status, "PASS")
-        self.assertEqual(res.score, 25)
-        # include:_spf (1) + a (1) + mx (1) = 3; ip4/ip6/all do not count
-        self.assertEqual(res.data["lookups"], 3)
-        self.assertEqual(res.data["all_qualifier"], "-")
+        res = check_spf("example.com", MockResolver({
+            ("example.com", "TXT"): [rr("example.com", "TXT", "v=spf1 include:_spf.example.com ip4:192.0.2.0/24 -all")],
+            ("_spf.example.com", "TXT"): [rr("_spf.example.com", "TXT", "v=spf1 a mx ip6:2001:db8::/32 ~all")],
+        }))
+        self.assertEqual((res.status, res.score, res.data["lookups"], res.data["all_qualifier"]), ("PASS", 25, 3, "-"))
 
     def test_spf_exceeds_ten_lookup_limit(self) -> None:
-        # 11 includes -> PermError (>10)
         includes = " ".join(f"include:s{i}.example.com" for i in range(11))
-        records = {
-            ("example.com", "TXT"): [
-                DNSRecord("example.com", "TXT", 300, f"v=spf1 {includes} -all")
-            ]
-        }
+        records = {("example.com", "TXT"): [rr("example.com", "TXT", f"v=spf1 {includes} -all")]}
         for i in range(11):
-            records[(f"s{i}.example.com", "TXT")] = [
-                DNSRecord(f"s{i}.example.com", "TXT", 300, "v=spf1 ip4:192.0.2.1 -all")
-            ]
+            records[(f"s{i}.example.com", "TXT")] = [rr(f"s{i}.example.com", "TXT", "v=spf1 ip4:192.0.2.1 -all")]
         res = check_spf("example.com", MockResolver(records))
-        self.assertEqual(res.status, "FAIL")
-        self.assertEqual(res.data["lookups"], 11)
+        self.assertEqual((res.status, res.data["lookups"]), ("FAIL", 11))
         self.assertLessEqual(res.score, 5)
 
     def test_spf_duplicate_records(self) -> None:
-        resolver = MockResolver(
-            {
-                ("example.com", "TXT"): [
-                    DNSRecord("example.com", "TXT", 300, "v=spf1 mx -all"),
-                    DNSRecord("example.com", "TXT", 300, "v=spf1 ip4:192.0.2.1 -all"),
-                ]
-            }
-        )
-        res = check_spf("example.com", resolver)
+        res = check_spf("example.com", MockResolver({
+            ("example.com", "TXT"): [rr("example.com", "TXT", "v=spf1 mx -all"), rr("example.com", "TXT", "v=spf1 ip4:192.0.2.1 -all")],
+        }))
         self.assertEqual(res.status, "FAIL")
         self.assertTrue(res.data["duplicate"])
 
     def test_spf_plus_all_and_question_all(self) -> None:
-        res_plus = check_spf(
-            "example.com",
-            MockResolver(
-                {("example.com", "TXT"): [DNSRecord("example.com", "TXT", 300, "v=spf1 +all")]}
-            ),
-        )
-        self.assertEqual(res_plus.status, "FAIL")
-
-        res_q = check_spf(
-            "example.com",
-            MockResolver(
-                {("example.com", "TXT"): [DNSRecord("example.com", "TXT", 300, "v=spf1 mx ?all")]}
-            ),
-        )
-        self.assertEqual(res_q.status, "WARN")
+        self.assertEqual(check_spf("example.com", MockResolver({("example.com", "TXT"): [rr("example.com", "TXT", "v=spf1 +all")]})).status, "FAIL")
+        self.assertEqual(check_spf("example.com", MockResolver({("example.com", "TXT"): [rr("example.com", "TXT", "v=spf1 mx ?all")]})).status, "WARN")
 
     def test_spf_redirect_and_loop_detection(self) -> None:
-        resolver = MockResolver(
-            {
-                ("example.com", "TXT"): [
-                    DNSRecord("example.com", "TXT", 300, "v=spf1 redirect=other.example.com")
-                ],
-                ("other.example.com", "TXT"): [
-                    DNSRecord("other.example.com", "TXT", 300, "v=spf1 include:example.com -all")
-                ],
-            }
-        )
-        lookups, _trace, _warnings, has_loop = count_spf_lookups(
-            "example.com", "v=spf1 redirect=other.example.com", resolver
-        )
-        self.assertEqual(lookups, 2)
-        self.assertTrue(has_loop)
-        res = check_spf("example.com", resolver)
-        self.assertEqual(res.status, "FAIL")
+        resolver = MockResolver({
+            ("example.com", "TXT"): [rr("example.com", "TXT", "v=spf1 redirect=other.example.com")],
+            ("other.example.com", "TXT"): [rr("other.example.com", "TXT", "v=spf1 include:example.com -all")],
+        })
+        lookups, _, _, has_loop = count_spf_lookups("example.com", "v=spf1 redirect=other.example.com", resolver)
+        self.assertEqual((lookups, has_loop), (2, True))
+        self.assertEqual(check_spf("example.com", resolver).status, "FAIL")
 
 
 class TestDMARCCheck(unittest.TestCase):
     def test_reject_with_rua(self) -> None:
-        resolver = MockResolver(
-            {
-                ("_dmarc.example.com", "TXT"): [
-                    DNSRecord(
-                        "_dmarc.example.com",
-                        "TXT",
-                        300,
-                        "v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; pct=100; "
-                        "rua=mailto:dmarc@example.com; ruf=mailto:forensic@example.com",
-                    )
-                ]
-            }
-        )
-        res = check_dmarc("example.com", resolver)
-        self.assertEqual(res.status, "PASS")
-        self.assertEqual(res.score, 25)
-        self.assertEqual(res.data["policy"], "reject")
-        self.assertEqual(res.data["subdomain_policy"], "reject")
-        self.assertEqual(res.data["adkim"], "s")
-        self.assertEqual(res.data["aspf"], "s")
+        rec = "v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; pct=100; rua=mailto:dmarc@example.com; ruf=mailto:forensic@example.com"
+        res = check_dmarc("example.com", MockResolver({("_dmarc.example.com", "TXT"): [rr("_dmarc.example.com", "TXT", rec)]}))
+        self.assertEqual((res.status, res.score), ("PASS", 25))
+        self.assertEqual((res.data["policy"], res.data["subdomain_policy"], res.data["adkim"], res.data["aspf"]), ("reject", "reject", "s", "s"))
 
     def test_none_policy_warns(self) -> None:
-        resolver = MockResolver(
-            {
-                ("_dmarc.example.com", "TXT"): [
-                    DNSRecord(
-                        "_dmarc.example.com",
-                        "TXT",
-                        300,
-                        "v=DMARC1; p=none; rua=mailto:dmarc@example.com",
-                    )
-                ]
-            }
-        )
-        res = check_dmarc("example.com", resolver)
-        self.assertEqual(res.status, "WARN")
-        self.assertEqual(res.score, 15)
+        res = check_dmarc("example.com", MockResolver({("_dmarc.example.com", "TXT"): [rr("_dmarc.example.com", "TXT", "v=DMARC1; p=none; rua=mailto:dmarc@example.com")]}))
+        self.assertEqual((res.status, res.score), ("WARN", 15))
 
     def test_missing_dmarc_fails(self) -> None:
         res = check_dmarc("example.com", MockResolver({}))
-        self.assertEqual(res.status, "FAIL")
-        self.assertEqual(res.score, 0)
+        self.assertEqual((res.status, res.score), ("FAIL", 0))
 
     def test_partial_pct_warns(self) -> None:
-        resolver = MockResolver(
-            {
-                ("_dmarc.example.com", "TXT"): [
-                    DNSRecord(
-                        "_dmarc.example.com",
-                        "TXT",
-                        300,
-                        "v=DMARC1; p=reject; pct=50; rua=mailto:dmarc@example.com",
-                    )
-                ]
-            }
-        )
-        res = check_dmarc("example.com", resolver)
-        self.assertEqual(res.status, "WARN")
-        self.assertEqual(res.data["pct"], 50)
+        res = check_dmarc("example.com", MockResolver({("_dmarc.example.com", "TXT"): [rr("_dmarc.example.com", "TXT", "v=DMARC1; p=reject; pct=50; rua=mailto:dmarc@example.com")]}))
+        self.assertEqual((res.status, res.data["pct"]), ("WARN", 50))
 
 
 class TestDKIMCheck(unittest.TestCase):
     def test_rsa_key_bit_estimation(self) -> None:
-        self.assertEqual(estimate_dkim_key_bits("rsa", _make_fake_rsa_spki_b64(2048)), 2048)
-        self.assertEqual(estimate_dkim_key_bits("rsa", _make_fake_rsa_spki_b64(1024)), 1024)
-        self.assertEqual(estimate_dkim_key_bits("rsa", _make_fake_rsa_spki_b64(512)), 512)
-        ed25519_b64 = base64.b64encode(b"\x11" * 32).decode("ascii")
-        self.assertEqual(estimate_dkim_key_bits("ed25519", ed25519_b64), 256)
+        for bits in (2048, 1024, 512):
+            self.assertEqual(estimate_dkim_key_bits("rsa", make_fake_rsa_spki_b64(bits)), bits)
+        self.assertEqual(estimate_dkim_key_bits("ed25519", base64.b64encode(b"\x11" * 32).decode("ascii")), 256)
 
     def test_dkim_2048_pass(self) -> None:
-        key2048 = _make_fake_rsa_spki_b64(2048)
-        resolver = MockResolver(
-            {
-                ("google._domainkey.example.com", "TXT"): [
-                    DNSRecord(
-                        "google._domainkey.example.com",
-                        "TXT",
-                        300,
-                        f"v=DKIM1; k=rsa; p={key2048}",
-                    )
-                ]
-            }
-        )
-        res = check_dkim("example.com", resolver)
-        self.assertEqual(res.status, "PASS")
-        self.assertEqual(res.score, 25)
-        self.assertEqual(res.data["found"][0]["bits"], 2048)
+        res = check_dkim("example.com", MockResolver({
+            ("google._domainkey.example.com", "TXT"): [rr("google._domainkey.example.com", "TXT", f"v=DKIM1; k=rsa; p={make_fake_rsa_spki_b64(2048)}")],
+        }))
+        self.assertEqual((res.status, res.score, res.data["found"][0]["bits"]), ("PASS", 25, 2048))
 
     def test_dkim_1024_warns_and_revoked_fails(self) -> None:
-        key1024 = _make_fake_rsa_spki_b64(1024)
-        res_1024 = check_dkim(
-            "example.com",
-            MockResolver(
-                {
-                    ("s1._domainkey.example.com", "TXT"): [
-                        DNSRecord(
-                            "s1._domainkey.example.com",
-                            "TXT",
-                            300,
-                            f"v=DKIM1; k=rsa; p={key1024}",
-                        )
-                    ]
-                }
-            ),
-            selectors=["s1"],
-        )
-        self.assertEqual(res_1024.status, "WARN")
-        self.assertEqual(res_1024.score, 18)
+        res_1024 = check_dkim("example.com", MockResolver({
+            ("s1._domainkey.example.com", "TXT"): [rr("s1._domainkey.example.com", "TXT", f"v=DKIM1; k=rsa; p={make_fake_rsa_spki_b64(1024)}")],
+        }), selectors=["s1"])
+        self.assertEqual((res_1024.status, res_1024.score), ("WARN", 18))
 
-        res_revoked = check_dkim(
-            "example.com",
-            MockResolver(
-                {
-                    ("old._domainkey.example.com", "TXT"): [
-                        DNSRecord("old._domainkey.example.com", "TXT", 300, "v=DKIM1; p=")
-                    ]
-                }
-            ),
-            selectors=["old"],
-        )
-        self.assertEqual(res_revoked.status, "FAIL")
+        res_rev = check_dkim("example.com", MockResolver({
+            ("old._domainkey.example.com", "TXT"): [rr("old._domainkey.example.com", "TXT", "v=DKIM1; p=")],
+        }), selectors=["old"])
+        self.assertEqual(res_rev.status, "FAIL")
 
     def test_dkim_missing_explicit_vs_autoprobe(self) -> None:
         empty = MockResolver({})
@@ -337,72 +192,21 @@ class TestDKIMCheck(unittest.TestCase):
 
 class TestPTRAndAudit(unittest.TestCase):
     def test_ptr_fcrdns_pass_and_mismatch(self) -> None:
-        resolver_ok = MockResolver(
-            {
-                ("10.2.0.192.in-addr.arpa", "PTR"): [
-                    DNSRecord("10.2.0.192.in-addr.arpa", "PTR", 300, "mail.example.com")
-                ],
-                ("mail.example.com", "A"): [
-                    DNSRecord("mail.example.com", "A", 300, "192.0.2.10")
-                ],
-            }
-        )
-        res_ok = check_ptr("192.0.2.10", resolver_ok)
-        self.assertEqual(res_ok.status, "PASS")
-        self.assertTrue(res_ok.data["fcrdns"])
+        res_ok = check_ptr("192.0.2.10", MockResolver({
+            ("10.2.0.192.in-addr.arpa", "PTR"): [rr("10.2.0.192.in-addr.arpa", "PTR", "mail.example.com")],
+            ("mail.example.com", "A"): [rr("mail.example.com", "A", "192.0.2.10")],
+        }))
+        self.assertEqual((res_ok.status, res_ok.data["fcrdns"]), ("PASS", True))
 
-        resolver_mismatch = MockResolver(
-            {
-                ("10.2.0.192.in-addr.arpa", "PTR"): [
-                    DNSRecord("10.2.0.192.in-addr.arpa", "PTR", 300, "mail.example.com")
-                ],
-                ("mail.example.com", "A"): [
-                    DNSRecord("mail.example.com", "A", 300, "192.0.2.99")
-                ],
-            }
-        )
-        res_bad = check_ptr("192.0.2.10", resolver_mismatch)
-        self.assertEqual(res_bad.status, "WARN")
-        self.assertFalse(res_bad.data["fcrdns"])
+        res_bad = check_ptr("192.0.2.10", MockResolver({
+            ("10.2.0.192.in-addr.arpa", "PTR"): [rr("10.2.0.192.in-addr.arpa", "PTR", "mail.example.com")],
+            ("mail.example.com", "A"): [rr("mail.example.com", "A", "192.0.2.99")],
+        }))
+        self.assertEqual((res_bad.status, res_bad.data["fcrdns"]), ("WARN", False))
 
     def test_full_audit_perfect_score(self) -> None:
-        key2048 = _make_fake_rsa_spki_b64(2048)
-        resolver = MockResolver(
-            {
-                ("example.com", "MX"): [
-                    DNSRecord("example.com", "MX", 300, "mail.example.com", priority=10)
-                ],
-                ("mail.example.com", "A"): [
-                    DNSRecord("mail.example.com", "A", 300, "192.0.2.10")
-                ],
-                ("example.com", "TXT"): [
-                    DNSRecord("example.com", "TXT", 300, "v=spf1 mx -all")
-                ],
-                ("_dmarc.example.com", "TXT"): [
-                    DNSRecord(
-                        "_dmarc.example.com",
-                        "TXT",
-                        300,
-                        "v=DMARC1; p=reject; rua=mailto:dmarc@example.com",
-                    )
-                ],
-                ("default._domainkey.example.com", "TXT"): [
-                    DNSRecord(
-                        "default._domainkey.example.com",
-                        "TXT",
-                        300,
-                        f"v=DKIM1; k=rsa; p={key2048}",
-                    )
-                ],
-                ("10.2.0.192.in-addr.arpa", "PTR"): [
-                    DNSRecord("10.2.0.192.in-addr.arpa", "PTR", 300, "mail.example.com")
-                ],
-            }
-        )
-        report = run_audit("example.com", resolver, ip="192.0.2.10")
-        self.assertEqual(report.score, 100)
-        self.assertEqual(report.grade, "A")
-        self.assertEqual(len(report.checks), 5)
+        report = run_audit("example.com", healthy_resolver(), ip="192.0.2.10")
+        self.assertEqual((report.score, report.grade, len(report.checks)), (100, "A", 5))
 
 
 if __name__ == "__main__":
