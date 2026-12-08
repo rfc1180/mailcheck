@@ -3,7 +3,7 @@
 [![CI](https://github.com/rfc1180/mailcheck/actions/workflows/ci.yml/badge.svg)](https://github.com/rfc1180/mailcheck/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Zero-dependency Python CLI to audit email deliverability DNS records (**MX**, **SPF**, **DMARC**, **DKIM**, and **PTR/FCrDNS**) using a built-in pure-Python RFC 1035 DNS-over-UDP/TCP client. No `dig`, no `dnspython`, no external packages required.
+Zero-dependency Python CLI to audit email deliverability DNS records (**MX**, **SPF**, **DMARC**, **DKIM**, **PTR/FCrDNS**, **MTA-STS**, and **TLS-RPT**) using a built-in pure-Python RFC 1035 DNS-over-UDP/TCP client. No `dig`, no `dnspython`, no external packages required.
 
 ```text
 $ mailcheck example.com --selector google --ip 192.0.2.10
@@ -63,7 +63,12 @@ mailcheck example.com --nameserver 1.1.1.1 --json
 
 # Gate a CI pipeline on deliverability posture
 mailcheck example.com --strict --min-score 85
+
+# Compact one-line score and verdict for shell scripts
+mailcheck example.com --quiet
 ```
+
+See [examples/github-action.yml](examples/github-action.yml) for a ready-to-use GitHub Actions workflow and [examples/sample-report.json](examples/sample-report.json) for sample `--json` output.
 
 ## What It Checks
 
@@ -72,6 +77,8 @@ mailcheck example.com --strict --min-score 85
 - **DMARC (`_dmarc.<domain>`)**: Policy (`p=reject|quarantine|none`), subdomain policy (`sp=`), percentage (`pct=`), alignment (`adkim`, `aspf`), and reporting addresses (`rua`, `ruf`).
 - **DKIM (`<selector>._domainkey.<domain>`)**: Explicit `--selector` or auto-probe of common selectors (`default`, `google`, `selector1`, `selector2`, `k1`, `s1`, `mail`, `dkim`), revoked key detection (`p=`), RSA/Ed25519 key bit-length inspection, and `t=y` testing flag check.
 - **PTR / FCrDNS (`--ip`)**: Reverse DNS lookup (IPv4 & IPv6) and Forward-Confirmed Reverse DNS verification.
+- **MTA-STS (`_mta-sts.<domain>`)**: Optional RFC 8461 TXT record (`v=STSv1; id=...`) presence, duplicate, and `id=` syntax check (informational, does not penalize core score when omitted).
+- **TLS-RPT (`_smtp._tls.<domain>`)**: Optional RFC 8460 TXT record (`v=TLSRPTv1; rua=...`) presence, duplicate, and `mailto:`/`https:` reporting URI check (informational, does not penalize core score when omitted).
 
 ## Flags
 
@@ -82,9 +89,10 @@ mailcheck example.com --strict --min-score 85
 | `-n, --nameserver IP` | Custom DNS server IP (repeatable; defaults to `/etc/resolv.conf`). |
 | `--timeout SEC` | DNS query timeout in seconds (default: `3.0`). |
 | `--json` | Output structured JSON report. |
+| `-q, --quiet` | Compact one-line score and verdict output (`<domain> <score>/100 <grade> <verdict>`) for scripts. |
 | `--strict` | Fail (exit `1`) if any check returns `WARN` or `FAIL`. |
 | `--min-score N` | Fail (exit `1`) if deliverability score is below `N` (`0`–`100`). |
-| `--no-color` | Disable ANSI colors (also respects `NO_COLOR`). |
+| `--no-color` | Disable ANSI colors (also respects non-empty `NO_COLOR` per [no-color.org](https://no-color.org/)). |
 | `--mcp` | Run as a zero-dependency MCP stdio server (`mailcheck_audit`). |
 | `-V, --version` | Print version and exit. |
 
