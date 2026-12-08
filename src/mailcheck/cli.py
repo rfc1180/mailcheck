@@ -6,7 +6,7 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Sequence, TextIO
+from typing import Any, Mapping, Sequence, TextIO
 
 from mailcheck import __version__
 from mailcheck.checks import AuditReport, DNSClient, run_audit
@@ -46,6 +46,33 @@ def _paint(text: str, code: str, enabled: bool) -> str:
 
 def _score_color(score: int) -> str:
     return (_GREEN if score >= 80 else _YELLOW if score >= 55 else _RED) + _BOLD
+
+
+def should_use_color(
+    *, no_color: bool = False, stream: TextIO | None = None, env: Mapping[str, str] | None = None
+) -> bool:
+    """Return True when ANSI colors should be emitted (respects --no-color and NO_COLOR)."""
+    if no_color:
+        return False
+    environ = os.environ if env is None else env
+    if environ.get("NO_COLOR"):
+        return False
+    target = sys.stdout if stream is None else stream
+    return bool(getattr(target, "isatty", lambda: False)())
+
+
+def format_quiet(
+    report: AuditReport, *, strict: bool = False, min_score: int | None = None
+) -> str:
+    """Render a compact one-line score and verdict summary for scripts."""
+    code = evaluate_exit_code(report, strict=strict, min_score=min_score)
+    if code != 0:
+        verdict = "FAIL"
+    elif any(c.status == "WARN" for c in report.checks):
+        verdict = "WARN"
+    else:
+        verdict = "PASS"
+    return f"{report.domain} {report.score}/100 {report.grade} {verdict}"
 
 
 def format_report(report: AuditReport, *, color: bool = False) -> str:
@@ -184,6 +211,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-n", "--nameserver", action="append", help="Custom DNS server IP (repeatable).")
     p.add_argument("--timeout", type=float, default=3.0, help="DNS timeout in seconds (default: 3.0).")
     p.add_argument("--json", action="store_true", dest="json_output", help="Output structured JSON.")
+    p.add_argument("-q", "--quiet", action="store_true", help="Compact one-line score and verdict output for scripts.")
     p.add_argument("--strict", action="store_true", help="Exit 1 on any WARN or FAIL.")
     p.add_argument("--min-score", type=int, metavar="N", help="Exit 1 if score is below N (0-100).")
     p.add_argument("--no-color", action="store_true", help="Disable ANSI colors.")
@@ -216,12 +244,15 @@ def main(argv: Sequence[str] | None = None, *, resolver: DNSClient | None = None
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
+    exit_code = evaluate_exit_code(report, strict=args.strict, min_score=args.min_score)
     if args.json_output:
         print(json.dumps(report.to_dict(), indent=2))
+    elif args.quiet:
+        print(format_quiet(report, strict=args.strict, min_score=args.min_score))
     else:
-        use_color = not args.no_color and os.environ.get("NO_COLOR") is None and sys.stdout.isatty()
+        use_color = should_use_color(no_color=args.no_color)
         print(format_report(report, color=use_color))
-    return evaluate_exit_code(report, strict=args.strict, min_score=args.min_score)
+    return exit_code
 
 
 if __name__ == "__main__":
