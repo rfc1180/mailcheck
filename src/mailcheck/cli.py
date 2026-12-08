@@ -11,6 +11,7 @@ from typing import Sequence
 from mailcheck import __version__
 from mailcheck.checks import AuditReport, DNSClient, run_audit
 from mailcheck.dns import Resolver
+from mailcheck.mcp_server import serve_stdio
 
 ANSI_RESET = "\033[0m"
 ANSI_BOLD = "\033[1m"
@@ -107,6 +108,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "domain",
+        nargs="?",
         help="Domain name to audit (also accepts an email address or URL).",
     )
     parser.add_argument(
@@ -156,6 +158,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable ANSI colors in terminal output.",
     )
     parser.add_argument(
+        "--mcp",
+        action="store_true",
+        help="Run mailcheck as a zero-dependency MCP stdio server (exposes mailcheck_audit).",
+    )
+    parser.add_argument(
         "-V",
         "--version",
         action="version",
@@ -187,6 +194,14 @@ def main(
 ) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.mcp:
+        return serve_stdio(resolver=resolver)
+
+    if not args.domain:
+        parser.print_usage(sys.stderr)
+        print("mailcheck: error: the following arguments are required: domain", file=sys.stderr)
+        return 2
 
     if args.min_score is not None and not (0 <= args.min_score <= 100):
         print("Error: --min-score must be between 0 and 100.", file=sys.stderr)

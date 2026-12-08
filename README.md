@@ -78,7 +78,23 @@ mailcheck example.com --strict --min-score 85
 | `--strict` | Fail (exit `1`) if any check returns `WARN` or `FAIL`. |
 | `--min-score N` | Fail (exit `1`) if deliverability score is below `N` (`0`–`100`). |
 | `--no-color` | Disable ANSI colors (also respects `NO_COLOR`). |
+| `--mcp` | Run as a zero-dependency MCP stdio server (`mailcheck_audit`). |
 | `-V, --version` | Print version and exit. |
+
+## Use as an MCP Server (Cursor / Claude / Codex)
+
+`mailcheck` ships with a built-in zero-dependency MCP stdio server so AI agents can audit MX, SPF, DKIM, DMARC, and PTR records directly:
+
+```json
+{
+  "mcpServers": {
+    "mailcheck": {
+      "command": "mailcheck",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
 
 ## Exit Codes
 
