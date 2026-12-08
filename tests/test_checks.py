@@ -206,7 +206,7 @@ class TestPTRAndAudit(unittest.TestCase):
 
     def test_full_audit_perfect_score(self) -> None:
         report = run_audit("example.com", healthy_resolver(), ip="192.0.2.10")
-        self.assertEqual((report.score, report.grade, len(report.checks)), (100, "A", 5))
+        self.assertEqual((report.score, report.grade, len(report.checks)), (100, "A", 7))
 
 
 if __name__ == "__main__":

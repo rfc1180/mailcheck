@@ -30,7 +30,7 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(code, 0)
         payload = json.loads(stdout)
         self.assertEqual((payload["domain"], payload["score"], payload["grade"]), ("example.com", 100, "A"))
-        self.assertEqual([c["name"] for c in payload["checks"]], ["MX", "SPF", "DMARC", "DKIM"])
+        self.assertEqual([c["name"] for c in payload["checks"]], ["MX", "SPF", "DMARC", "DKIM", "MTA-STS", "TLS-RPT"])
 
     def test_strict_and_min_score_exit_codes(self) -> None:
         warn_resolver = healthy_resolver(dmarc="v=DMARC1; p=none; rua=mailto:dmarc@example.com")

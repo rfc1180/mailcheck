@@ -21,7 +21,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "mailcheck_audit",
         "description": (
-            "Audit email deliverability DNS records (MX, SPF, DKIM, DMARC, and optional PTR/FCrDNS) "
+            "Audit email deliverability DNS records (MX, SPF, DKIM, DMARC, MTA-STS, TLS-RPT, and optional PTR/FCrDNS) "
             "for a domain, email address, or URL, returning a 0-100 score and actionable hints."
         ),
         "inputSchema": {
@@ -60,14 +60,17 @@ def format_report(report: AuditReport, *, color: bool = False) -> str:
     ]
     for chk in report.checks:
         badge = _paint(f"[{chk.status:<4}]", _STATUS_COLOR.get(chk.status, _CYAN + _BOLD), color)
-        name_col = _paint(f"{chk.name:<6}", _BOLD, color)
-        pts = _paint(f"({chk.score}/{chk.max_score})", _DIM, color)
+        name_col = _paint(f"{chk.name:<7}", _BOLD, color)
+        pts_text = f"({chk.score}/{chk.max_score})" if chk.max_score > 0 else "(info)"
+        pts = _paint(pts_text, _DIM, color)
         lines.append(f"{badge} {name_col} {chk.summary} {pts}")
         lines.extend(f"       {d}" for d in chk.details)
         lines.extend(f"       {_paint('Hint:', _YELLOW, color)} {h}" for h in chk.hints)
 
-    counts = {s: sum(c.status == s for c in report.checks) for s in ("PASS", "WARN", "FAIL")}
+    counts = {s: sum(c.status == s for c in report.checks) for s in ("PASS", "WARN", "FAIL", "INFO")}
     summary = f"Summary: {counts['PASS']} passed, {counts['WARN']} warning(s), {counts['FAIL']} failed"
+    if counts["INFO"]:
+        summary += f", {counts['INFO']} info"
     lines.extend(["", _paint(summary, _BOLD, color)])
     return "\n".join(lines)
 
@@ -173,7 +176,7 @@ def serve_stdio(
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="mailcheck",
-        description="Audit email deliverability DNS records (MX, SPF, DKIM, DMARC, PTR).",
+        description="Audit email deliverability DNS records (MX, SPF, DKIM, DMARC, PTR, MTA-STS, TLS-RPT).",
     )
     p.add_argument("domain", nargs="?", help="Domain, email address, or URL to audit.")
     p.add_argument("-s", "--selector", action="append", help="DKIM selector(s) (repeatable or comma-separated).")

@@ -1,4 +1,4 @@
-"""Email deliverability DNS audit checks (MX, SPF, DMARC, DKIM, PTR) and scoring."""
+"""Email deliverability DNS audit checks (MX, SPF, DMARC, DKIM, PTR, MTA-STS, TLS-RPT) and scoring."""
 
 from __future__ import annotations
 
@@ -561,6 +561,107 @@ def check_ptr(ip: str, resolver: DNSClient) -> CheckResult:
     )
 
 
+# --- MTA-STS (RFC 8461) & TLS-RPT (RFC 8460) ---
+
+def check_mta_sts(domain: str, resolver: DNSClient) -> CheckResult:
+    """Audit optional _mta-sts.<domain> TXT record (RFC 8461)."""
+    host = f"_mta-sts.{domain}"
+    txt_records, err = _safe_query(resolver, host, "TXT")
+    if err:
+        return CheckResult(
+            "MTA-STS", "INFO", f"DNS lookup failed for {host}: {err}", 0, 0,
+            hints=["Verify DNS connectivity and try again."],
+            data={"host": host, "configured": False, "error": err},
+        )
+
+    sts_records = [
+        r.value.strip() for r in txt_records
+        if re.match(r"^v\s*=\s*STSv1(?:\s*;|$)", r.value.strip(), re.IGNORECASE)
+    ]
+    if not sts_records:
+        return CheckResult(
+            "MTA-STS", "INFO", f"No MTA-STS record found at {host} (optional)", 0, 0,
+            hints=[f"Publish a TXT record at {host} (e.g. 'v=STSv1; id=20250101T000000') and host /.well-known/mta-sts.txt to enforce inbound TLS."],
+            data={"host": host, "configured": False, "records": []},
+        )
+    if len(sts_records) > 1:
+        return CheckResult(
+            "MTA-STS", "WARN", f"Multiple MTA-STS records found ({len(sts_records)})", 0, 0,
+            details=[f"Record {i + 1}: {rec}" for i, rec in enumerate(sts_records)],
+            hints=[f"Keep only one v=STSv1 TXT record at {host}."],
+            data={"host": host, "configured": True, "records": sts_records, "duplicate": True},
+        )
+
+    record = sts_records[0]
+    tags = parse_tag_list(record)
+    sts_id = tags.get("id", "")
+    details = [f"Record: {record}"]
+    if not sts_id or not re.fullmatch(r"[A-Za-z0-9]{1,32}", sts_id):
+        return CheckResult(
+            "MTA-STS", "WARN", "Invalid MTA-STS record (missing or malformed id= tag)", 0, 0,
+            details=details,
+            hints=["Set an alphanumeric id= tag of 1-32 characters (e.g. 'v=STSv1; id=20250101000000')."],
+            data={"host": host, "configured": True, "record": record, "id": sts_id or None},
+        )
+
+    return CheckResult(
+        "MTA-STS", "PASS", f"MTA-STS configured (id={sts_id})", 0, 0,
+        details=details,
+        data={"host": host, "configured": True, "record": record, "id": sts_id},
+    )
+
+
+def check_tls_rpt(domain: str, resolver: DNSClient) -> CheckResult:
+    """Audit optional _smtp._tls.<domain> TXT record (RFC 8460)."""
+    host = f"_smtp._tls.{domain}"
+    txt_records, err = _safe_query(resolver, host, "TXT")
+    if err:
+        return CheckResult(
+            "TLS-RPT", "INFO", f"DNS lookup failed for {host}: {err}", 0, 0,
+            hints=["Verify DNS connectivity and try again."],
+            data={"host": host, "configured": False, "error": err},
+        )
+
+    rpt_records = [
+        r.value.strip() for r in txt_records
+        if re.match(r"^v\s*=\s*TLSRPTv1(?:\s*;|$)", r.value.strip(), re.IGNORECASE)
+    ]
+    if not rpt_records:
+        return CheckResult(
+            "TLS-RPT", "INFO", f"No TLS-RPT record found at {host} (optional)", 0, 0,
+            hints=[f"Add a TXT record at {host} such as: v=TLSRPTv1; rua=mailto:tlsrpt@{domain}"],
+            data={"host": host, "configured": False, "records": []},
+        )
+    if len(rpt_records) > 1:
+        return CheckResult(
+            "TLS-RPT", "WARN", f"Multiple TLS-RPT records found ({len(rpt_records)})", 0, 0,
+            details=[f"Record {i + 1}: {rec}" for i, rec in enumerate(rpt_records)],
+            hints=[f"Keep only one v=TLSRPTv1 TXT record at {host}."],
+            data={"host": host, "configured": True, "records": rpt_records, "duplicate": True},
+        )
+
+    record = rpt_records[0]
+    tags = parse_tag_list(record)
+    rua_raw = tags.get("rua", "")
+    uris = [u.strip() for u in rua_raw.split(",") if u.strip()]
+    valid_uris = [u for u in uris if u.lower().startswith(("mailto:", "https:"))]
+    details = [f"Record: {record}"]
+    if not valid_uris:
+        return CheckResult(
+            "TLS-RPT", "WARN", "TLS-RPT record missing valid rua= reporting URI", 0, 0,
+            details=details,
+            hints=[f"Set rua= to a mailto: or https: URI (e.g. 'v=TLSRPTv1; rua=mailto:tlsrpt@{domain}')."],
+            data={"host": host, "configured": True, "record": record, "rua": uris},
+        )
+
+    details.append(f"Reporting URI(s): {', '.join(valid_uris)}")
+    return CheckResult(
+        "TLS-RPT", "PASS", f"TLS-RPT configured ({len(valid_uris)} rua target(s))", 0, 0,
+        details=details,
+        data={"host": host, "configured": True, "record": record, "rua": valid_uris},
+    )
+
+
 # --- Audit orchestration ---
 
 def score_to_grade(score: int) -> str:
@@ -583,6 +684,10 @@ def run_audit(
     ]
     if ip:
         checks.append(check_ptr(ip, resolver))
+    checks.extend([
+        check_mta_sts(clean, resolver),
+        check_tls_rpt(clean, resolver),
+    ])
     total = sum(c.max_score for c in checks)
     score = round(sum(c.score for c in checks) * 100 / total) if total else 0
     return AuditReport(clean, score, score_to_grade(score), checks)
